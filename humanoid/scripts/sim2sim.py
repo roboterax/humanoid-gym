@@ -29,14 +29,13 @@
 
 
 import math
+import xml.etree.ElementTree as ET
 import numpy as np
-import mujoco, mujoco_viewer
+import mujoco
 from tqdm import tqdm
 from collections import deque
 from scipy.spatial.transform import Rotation as R
 from humanoid import LEGGED_GYM_ROOT_DIR
-from humanoid.envs import XBotLCfg
-import torch
 
 
 class cmd:
@@ -84,6 +83,17 @@ def pd_control(target_q, q, kp, target_dq, dq, kd):
     '''
     return (target_q - q) * kp + (target_dq - dq) * kd
 
+def set_torque_limits(model, urdf_path, safety_factor):
+    """Match direct-drive motor limits to training in MuJoCo actuator order."""
+    joints = {joint.get("name"): joint for joint in ET.parse(urdf_path).findall("joint")}
+    limits = np.array([
+        float(joints[model.joint(joint_id).name].find("limit").get("effort"))
+        for joint_id in model.actuator_trnid[:, 0]
+    ]) * safety_factor
+    model.actuator_ctrlrange[:] = np.column_stack((-limits, limits))
+    return limits
+
+
 def run_mujoco(policy, cfg):
     """
     Run the Mujoco simulation using the provided policy and configuration.
@@ -95,7 +105,12 @@ def run_mujoco(policy, cfg):
     Returns:
         None
     """
+    import mujoco_viewer
+    import torch
+
     model = mujoco.MjModel.from_xml_path(cfg.sim_config.mujoco_model_path)
+    urdf_path = cfg.asset.file.format(LEGGED_GYM_ROOT_DIR=LEGGED_GYM_ROOT_DIR)
+    tau_limit = set_torque_limits(model, urdf_path, cfg.safety.torque_limit)
     model.opt.timestep = cfg.sim_config.dt
     data = mujoco.MjData(model)
     mujoco.mj_step(model, data)
@@ -154,7 +169,7 @@ def run_mujoco(policy, cfg):
         # Generate PD control
         tau = pd_control(target_q, q, cfg.robot_config.kps,
                         target_dq, dq, cfg.robot_config.kds)  # Calc torques
-        tau = np.clip(tau, -cfg.robot_config.tau_limit, cfg.robot_config.tau_limit)  # Clamp torques
+        tau = np.clip(tau, -tau_limit, tau_limit)  # Clamp torques
         data.ctrl = tau
 
         mujoco.mj_step(model, data)
@@ -166,6 +181,8 @@ def run_mujoco(policy, cfg):
 
 if __name__ == '__main__':
     import argparse
+    import torch
+    from humanoid.envs import XBotLCfg
 
     parser = argparse.ArgumentParser(description='Deployment script.')
     parser.add_argument('--load_model', type=str, required=True,
@@ -187,7 +204,6 @@ if __name__ == '__main__':
         class robot_config:
             kps = np.array([200, 200, 350, 350, 15, 15, 200, 200, 350, 350, 15, 15], dtype=np.double)
             kds = np.array([10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10], dtype=np.double)
-            tau_limit = 200. * np.ones(12, dtype=np.double)
 
     policy = torch.jit.load(args.load_model)
     run_mujoco(policy, Sim2simCfg())
