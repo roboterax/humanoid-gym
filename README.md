@@ -131,6 +131,31 @@ python scripts/sim2sim.py --load_model /path/to/logs/XBot_ppo/exported/policies/
   ```
 
 
+#### Checking XBot-L mass before sim-to-sim transfer
+
+The training URDF declares **53.036 kg** across its links before base mass
+randomization. Both MuJoCo models total **52.583 kg** with MuJoCo 2.3.6.
+Summing just the 31 explicit MJCF inertials gives 52.085 kg because MuJoCo
+also infers about 0.498 kg from the geometry of 22 finger bodies. These
+figures describe the simulation assets. Check the physical robot separately.
+
+Run from the repository root to check your local assets:
+
+```python
+from pathlib import Path
+from xml.etree import ElementTree
+
+import mujoco
+
+root = Path("resources/robots/XBot")
+urdf = ElementTree.parse(root / "urdf/XBot-L.urdf")
+mass = sum(float(m.attrib["value"]) for m in urdf.findall("link/inertial/mass"))
+print(f"URDF: {mass:.3f} kg")
+for name in ("XBot-L.xml", "XBot-L-terrain.xml"):
+    model = mujoco.MjModel.from_xml_path(str(root / "mjcf" / name))
+    print(f"{name}: {mujoco.mj_getTotalmass(model):.3f} kg")
+```
+
 #### 4. Parameters
 - **CPU and GPU Usage**: To run simulations on the CPU, set both `--sim_device=cpu` and `--rl_device=cpu`. For GPU operations, specify `--sim_device=cuda:{0,1,2...}` and `--rl_device={0,1,2...}` accordingly. Please note that `CUDA_VISIBLE_DEVICES` is not applicable, and it's essential to match the `--sim_device` and `--rl_device` settings.
 - **Headless Operation**: Include `--headless` for operations without rendering.
